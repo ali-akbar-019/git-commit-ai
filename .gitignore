@@ -1,0 +1,10 @@
+# Ye command chalaao
+echo "__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+*.egg-info/
+.eggs/
+~/.gcm_config.json
+.env" > .gitignore
