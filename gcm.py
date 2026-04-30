@@ -4,332 +4,244 @@ import subprocess
 import sys
 import os
 import json
-import re
 import urllib.request
 import urllib.error
 
 CONFIG_FILE = os.path.expanduser("~/.gcm_config.json")
 
-
-# ─────────────────────────────────────────────
-# COLORS
-# ─────────────────────────────────────────────
+# ── COLORS ───────────────────────────────────────────────────────────────────
 class C:
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    GREEN = "\033[92m"
-    YELLOW = "\033[93m"
-    CYAN = "\033[96m"
-    RED = "\033[91m"
-    DIM = "\033[2m"
-    WHITE = "\033[97m"
+    RESET  = "\033[0m";  BOLD  = "\033[1m";   DIM   = "\033[2m"
+    GREEN  = "\033[92m"; YELLOW= "\033[93m";  CYAN  = "\033[96m"
+    RED    = "\033[91m"; WHITE = "\033[97m"
 
+def ok(m):   print(f"{C.GREEN}✔  {m}{C.RESET}")
+def info(m): print(f"{C.CYAN}➜  {m}{C.RESET}")
+def warn(m): print(f"{C.YELLOW}⚠  {m}{C.RESET}")
+def err(m):  print(f"{C.RED}✖  {m}{C.RESET}")
+def dim(m):  print(f"{C.DIM}    {m}{C.RESET}")
+def p(m):    print(m)
 
 def banner():
-    print(f"""
-{C.CYAN}{C.BOLD}
+    print(f"""{C.CYAN}{C.BOLD}
   ██████╗  ██████╗███╗   ███╗
  ██╔════╝ ██╔════╝████╗ ████║
  ██║  ███╗██║     ██╔████╔██║
  ██║   ██║██║     ██║╚██╔╝██║
  ╚██████╔╝╚██████╗██║ ╚═╝ ██║
-  ╚═════╝  ╚═════╝╚═╝     ╚═╝
-{C.RESET}{C.DIM}  Git Commit AI — Gemini powered{C.RESET}
+  ╚═════╝  ╚═════╝╚═╝     ╚═╝{C.RESET}
+{C.DIM}  Git Commit AI — powered by Gemini Flash{C.RESET}
 """)
 
-
-def p(x): print(x)
-def ok(x): print(f"{C.GREEN}✔ {x}{C.RESET}")
-def info(x): print(f"{C.CYAN}➜ {x}{C.RESET}")
-def warn(x): print(f"{C.YELLOW}⚠ {x}{C.RESET}")
-def err(x): print(f"{C.RED}✖ {x}{C.RESET}")
-def dim(x): print(f"{C.DIM}{x}{C.RESET}")
-
-
-# ─────────────────────────────────────────────
-# CONFIG
-# ─────────────────────────────────────────────
+# ── CONFIG ────────────────────────────────────────────────────────────────────
 def load_config():
-    if os.path.exists(CONFIG_FILE):
-        with open(CONFIG_FILE, "r") as f:
+    try:
+        with open(CONFIG_FILE) as f:
             return json.load(f)
-    return {}
-
+    except Exception:
+        return {}
 
 def save_config(cfg):
-    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
     with open(CONFIG_FILE, "w") as f:
         json.dump(cfg, f, indent=2)
 
-
 def setup():
     banner()
-    info("Setup Gemini API key")
-    key = input("API key: ").strip()
-
+    info("First-time setup — save your Gemini API key.")
+    p(f"{C.DIM}    Get free key: https://aistudio.google.com/app/apikey{C.RESET}\n")
+    key = input(f"{C.WHITE}  Paste your Gemini API key: {C.RESET}").strip()
     if not key:
-        err("No key provided")
+        err("No key entered. Aborting.")
         sys.exit(1)
-
-    model = input("Model (default gemini-3-flash-preview): ").strip() or "gemini-3-flash-preview"
-
-    save_config({"gemini_api_key": key, "gemini_model": model})
-    ok("Saved")
+    save_config({"gemini_api_key": key})
+    ok(f"Key saved to {CONFIG_FILE}")
+    p(f"\n{C.GREEN}{C.BOLD}  All set! Stage your files and run `gcm` in any repo.{C.RESET}\n")
     sys.exit(0)
 
-
-# ─────────────────────────────────────────────
-# GIT HELPERS
-# ─────────────────────────────────────────────
-def check_git():
-    r = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], capture_output=True)
+# ── GIT ───────────────────────────────────────────────────────────────────────
+def check_repo():
+    r = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"],
+                       capture_output=True)
     if r.returncode != 0:
-        err("Not a git repo")
+        err("Not inside a git repository.")
         sys.exit(1)
 
+def staged_files():
+    r = subprocess.run(["git", "diff", "--staged", "--name-only"],
+                       capture_output=True)
+    return r.stdout.decode("utf-8", errors="replace").strip().splitlines()
 
-def get_files():
-    r = subprocess.run(["git", "diff", "--staged", "--name-only"], capture_output=True)
-    return r.stdout.decode().splitlines()
+def staged_diff():
+    r = subprocess.run(["git", "diff", "--staged"],
+                       capture_output=True)
+    return r.stdout.decode("utf-8", errors="replace").strip()
 
-
-def get_diff():
-    r = subprocess.run(["git", "diff", "--staged", "--unified=3"], capture_output=True)
-    raw = r.stdout.decode()
-
-    if not raw.strip():
-        return None
-
-    # remove noise + cap size
-    lines = raw.splitlines()
-    filtered = [l for l in lines if not l.startswith("diff --git")]
-
-    return "\n".join(filtered)[:2500]
-
-
-def commit(msg):
-    r = subprocess.run(["git", "commit", "-m", msg])
+def do_commit(msg):
+    r = subprocess.run(["git", "commit", "-m", msg],
+                       capture_output=True, text=True)
     if r.returncode == 0:
         ok("Committed!")
+        dim(r.stdout.strip())
     else:
-        err("Commit failed")
+        err("Commit failed.")
+        dim(r.stderr.strip())
         sys.exit(1)
 
+# ── GEMINI ────────────────────────────────────────────────────────────────────
+GEMINI_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+    "gemini-2.5-flash-lite:generateContent"
+)
 
-# ─────────────────────────────────────────────
-# SAFE JSON EXTRACTOR
-# ─────────────────────────────────────────────
-def extract_json(text):
-    start = text.find("{")
-    end = text.rfind("}")
+PROMPT = """\
+You are a senior developer. Analyze this git diff and return EXACTLY 3 conventional commit message options.
 
-    if start == -1 or end == -1:
-        return None
+Staged files:
+{files}
 
-    try:
-        return json.loads(text[start:end + 1])
-    except:
-        return None
-
-
-# ─────────────────────────────────────────────
-# GEMINI CALL (IMPROVED QUALITY PROMPT)
-# ─────────────────────────────────────────────
-def call_gemini(api_key, diff, files, model):
-
-    file_block = "\n".join(f"- {f}" for f in files)
-
-    prompt = f"""
-You are a senior staff software engineer reviewing a REAL git diff.
-
-Your job: produce HIGH-QUALITY, NON-GENERIC conventional commit messages.
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-STRICT RULES (IMPORTANT)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- ONLY describe what is actually in the diff
-- NEVER assume features or project intent
-- NEVER write generic commits like:
-  "initial commit", "update files", "improve code"
-- If you are unsure → be conservative and describe code changes literally
-- Every commit MUST reference actual change behavior
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-OUTPUT FORMAT (STRICT JSON ONLY)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{{
-  "commits": [
-    {{
-      "label": "Precise",
-      "message": "..."
-    }},
-    {{
-      "label": "Developer View",
-      "message": "..."
-    }},
-    {{
-      "label": "Minimal",
-      "message": "..."
-    }}
-  ]
-}}
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-QUALITY REQUIREMENTS
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-1. Precise:
-   - MUST mention WHAT changed in code (functions, logic, files)
-   - If bug fix → explain bug behavior
-
-2. Developer View:
-   - include WHY change was needed based on diff
-   - can include 2–4 bullet points
-
-3. Minimal:
-   - max 72 chars
-   - must still reflect actual change (no fluff)
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-COMMIT STYLE RULES
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Use only:
-feat | fix | refactor | chore | test | docs | perf | build | ci
-
-Rules:
-- bug fix → fix:
-- new behavior → feat:
-- cleanup → refactor:
-- tests only → test:
-- config/deps → chore:
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-FILES CHANGED
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-{file_block}
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-GIT DIFF (TRUTH SOURCE)
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Diff:
 {diff}
+
+RULES:
+- Format: type(scope): short description  (max 72 chars)
+- Types: feat fix refactor chore docs style test perf ci
+- Infer scope from file paths
+- Option 1 (Minimal): one-liner only
+- Option 2 (Detailed): one-liner + 2-3 bullet body
+- Option 3 (Alternative): different type or angle
+
+Return ONLY raw JSON, no markdown, no explanation:
+{{"commits":[{{"label":"Minimal","message":"..."}},{{"label":"Detailed","message":"..."}},{{"label":"Alternative","message":"..."}}]}}
 """
+
+def call_gemini(api_key, files, diff):
+    prompt = PROMPT.format(files="\n".join(files), diff=diff[:4000])
 
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.15,
-            "topP": 0.85,
-            "topK": 30,
-            "maxOutputTokens": 1200
+            "temperature": 0.3,
+            "maxOutputTokens": 400
         }
-    }).encode()
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    }).encode("utf-8")
 
     req = urllib.request.Request(
-        url,
+        f"{GEMINI_URL}?key={api_key}",
         data=payload,
-        headers={"Content-Type": "application/json"}
+        headers={"Content-Type": "application/json"},
+        method="POST"
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=45) as r:
-            body = json.loads(r.read().decode())
-    except Exception as e:
-        err(f"API error: {e}")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            msg = json.loads(raw).get("error", {}).get("message", raw)
+        except Exception:
+            msg = raw[:200]
+        err(f"Gemini error {e.code}: {msg}")
+        if e.code == 429:
+            warn("Rate limit hit — wait 30 seconds and try again.")
+        sys.exit(1)
+    except urllib.error.URLError as e:
+        err(f"Network error: {e.reason}")
         sys.exit(1)
 
     try:
-        text = body["candidates"][0]["content"]["parts"][0]["text"]
-        text = text.replace("```json", "").replace("```", "").strip()
-
-        parsed = extract_json(text)
-
-        if not parsed or "commits" not in parsed:
-            err("Invalid model response")
-            sys.exit(1)
-
-        # extra safety: filter garbage commits
-        clean = []
-        for c in parsed["commits"]:
-            msg = c.get("message", "")
-            if len(msg.strip()) < 5:
-                continue
-            if "initial commit" in msg.lower():
-                continue
-            clean.append(c)
-
-        return clean or parsed["commits"]
-
-    except Exception as e:
-        err(f"Parse error: {e}")
+        text = body["candidates"][0]["content"]["parts"][0]["text"].strip()
+        # strip markdown fences if present
+        if "```" in text:
+            text = text.split("```")[1].lstrip("json").strip()
+        # find JSON object
+        start = text.find("{")
+        end   = text.rfind("}") + 1
+        text  = text[start:end]
+        return json.loads(text)["commits"]
+    except Exception:
+        err("Could not parse Gemini response.")
+        dim(str(body)[:300])
         sys.exit(1)
-# ─────────────────────────────────────────────
-# UI
-# ─────────────────────────────────────────────
-def show(commits):
-    print("\nGenerated commits:\n")
-    for i, c in enumerate(commits, 1):
-        print(f"[{i}] {c['label']}")
-        print(c["message"].split("\n")[0])
-        print()
 
+# ── UI ────────────────────────────────────────────────────────────────────────
+def show_commits(commits):
+    p(f"\n{C.BOLD}{C.WHITE}  Suggested commit messages:{C.RESET}\n")
+    for i, c in enumerate(commits, 1):
+        lines = c["message"].replace("\\n", "\n").splitlines()
+        p(f"  {C.CYAN}{C.BOLD}[{i}] {c['label']}{C.RESET}")
+        p(f"  {C.WHITE}{lines[0]}{C.RESET}")
+        for ln in lines[1:]:
+            if ln.strip():
+                p(f"  {C.DIM}{ln}{C.RESET}")
+        p("")
 
 def pick(commits):
+    p(f"  {C.DIM}1-3  pick  |  e  write own  |  q  quit{C.RESET}\n")
     while True:
-        c = input("Pick (1-3 / e / q): ").strip()
-
-        if c == "q":
+        choice = input(f"{C.WHITE}  Your choice: {C.RESET}").strip().lower()
+        if choice == "q":
+            warn("Aborted.")
             sys.exit(0)
+        if choice == "e":
+            msg = input(f"{C.WHITE}  Your message: {C.RESET}").strip()
+            if not msg:
+                warn("Empty. Aborting.")
+                sys.exit(1)
+            return msg
+        if choice.isdigit() and 1 <= int(choice) <= len(commits):
+            return commits[int(choice)-1]["message"].replace("\\n", "\n")
+        warn("Enter 1, 2, 3, e, or q.")
 
-        if c == "e":
-            return input("Custom message: ").strip()
-
-        if c in {"1", "2", "3"}:
-            return commits[int(c) - 1]["message"]
-
-        dim("Invalid input")
-
-
-# ─────────────────────────────────────────────
-# MAIN
-# ─────────────────────────────────────────────
+# ── MAIN ──────────────────────────────────────────────────────────────────────
 def main():
+    args = sys.argv[1:]
 
-    if "--setup" in sys.argv:
+    if "--setup" in args or "setup" in args:
         setup()
+
+    if "--help" in args or "-h" in args:
+        banner()
+        p(f"  {C.WHITE}gcm{C.RESET}          analyze staged diff and commit")
+        p(f"  {C.WHITE}gcm --setup{C.RESET}  save your Gemini API key")
+        p("")
+        sys.exit(0)
 
     banner()
 
     cfg = load_config()
-    key = cfg.get("gemini_api_key")
-    model = cfg.get("gemini_model", "gemini-3-flash-preview")
-
-    if not key:
-        err("Run --setup first")
+    api_key = cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
+    if not api_key:
+        warn("No API key found. Run:  gcm --setup")
         sys.exit(1)
 
-    check_git()
+    check_repo()
 
-    files = get_files()
+    files = staged_files()
     if not files:
-        warn("No staged files")
+        warn("Nothing staged. Run:  git add <files>")
         sys.exit(1)
 
-    diff = get_diff()
+    info(f"{len(files)} staged file(s):")
+    for f in files:
+        dim(f)
+    p("")
+
+    diff = staged_diff()
     if not diff:
-        warn("Empty diff")
+        warn("Staged diff is empty.")
         sys.exit(1)
 
-    info("Analyzing diff with Gemini...")
+    info("Asking Gemini Flash...")
+    commits = call_gemini(api_key, files, diff)
+    ok("Done!\n")
 
-    commits = call_gemini(key, diff, files, model)
+    show_commits(commits)
+    chosen = pick(commits)
 
-    show(commits)
-    msg = pick(commits)
-
-    print(f"\nCommitting:\n{msg}\n")
-    commit(msg)
-
+    p(f"\n  {C.BOLD}Committing:{C.RESET} {C.GREEN}{chosen.splitlines()[0]}{C.RESET}\n")
+    do_commit(chosen)
+    p(f"\n{C.CYAN}{C.BOLD}  Done! Happy coding 🚀{C.RESET}\n")
 
 if __name__ == "__main__":
     main()
